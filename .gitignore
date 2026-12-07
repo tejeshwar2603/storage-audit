@@ -1,0 +1,8 @@
+.env
+reports/*.json
+__pycache__/
+*.pyc
+.venv/
+
+# machine-specific mounts (personal paths)
+docker-compose.override.yml

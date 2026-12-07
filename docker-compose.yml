@@ -1,0 +1,88 @@
+name: storage-audit
+
+services:
+  # ---------------------------------------------------------------
+  # 1) MySQL 8 - stores scan runs, file inventory, summaries
+  # ---------------------------------------------------------------
+  mysql:
+    image: mysql:8.0
+    container_name: fs-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      TZ: ${TZ:-Asia/Kolkata}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro      # schema + seed, runs on FIRST start only
+      - ./mysql/conf/my.cnf:/etc/mysql/conf.d/custom.cnf:ro
+    ports:
+      - "${MYSQL_HOST_PORT:-3307}:3306"                 # 3307 on host so it doesn't clash with a host MySQL
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [audit_net]
+
+  # ---------------------------------------------------------------
+  # 2) Python container - scanner (run on demand by Jenkins via
+  #    `docker exec`) + Streamlit dashboard (long-running process)
+  # ---------------------------------------------------------------
+  scanner:
+    build: ./scanner
+    container_name: fs-scanner
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      SCAN_CONTAINER_ROOT: /scan_root
+      HOST_PASSWD_FILE: /host/etc/passwd
+      HOST_GROUP_FILE: /host/etc/group
+    volumes:
+      - ${SCAN_HOST_ROOT}:/scan_root:ro      # READ-ONLY: scanner can never modify data, and reads don't touch atime
+      - /etc/passwd:/host/etc/passwd:ro       # so UIDs resolve to the HOST's user names
+      - /etc/group:/host/etc/group:ro
+      - ./reports:/app/reports                # JSON run reports (archived by Jenkins)
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"
+    depends_on:
+      mysql:
+        condition: service_healthy
+        required: false                       # lets you skip local mysql when using the remote DB
+    networks: [audit_net]
+
+  # ---------------------------------------------------------------
+  # 3) Jenkins - schedules / triggers scans
+  # ---------------------------------------------------------------
+  jenkins:
+    build:
+      context: ./jenkins
+      network: host                           # bridge-network downloads stall under WSL mirrored networking
+    container_name: fs-jenkins
+    restart: unless-stopped
+    user: jenkins
+    group_add:
+      - "${DOCKER_GID}"                       # host 'docker' group id -> lets Jenkins run `docker exec`
+    environment:
+      TZ: ${TZ:-Asia/Kolkata}
+      JENKINS_ADMIN_USER: ${JENKINS_ADMIN_USER:-admin}
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD}
+      JAVA_OPTS: "-Djenkins.install.runSetupWizard=false -Duser.timezone=${TZ:-Asia/Kolkata}"
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./jenkins/pipelines:/pipelines:ro     # Jenkinsfiles, readable from inside Jenkins
+    ports:
+      - "${JENKINS_PORT:-8080}:8080"
+      - "50000:50000"
+    networks: [audit_net]
+
+volumes:
+  mysql_data:
+  jenkins_home:
+
+networks:
+  audit_net:
+    driver: bridge

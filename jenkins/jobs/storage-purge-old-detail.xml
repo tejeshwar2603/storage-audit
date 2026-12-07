@@ -1,0 +1,40 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<flow-definition plugin="workflow-job">
+  <description>Keep file-level detail only for the newest N runs per path</description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions><hudson.model.StringParameterDefinition><name>KEEP_RUNS</name><description>Runs per path to keep file detail for</description><defaultValue>3</defaultValue><trim>true</trim></hudson.model.StringParameterDefinition><hudson.model.BooleanParameterDefinition><name>DRY_RUN</name><description>Only list what would be purged</description><defaultValue>true</defaultValue></hudson.model.BooleanParameterDefinition></parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps">
+    <script>// =====================================================================
+// Job: storage-purge-old-detail
+// Keeps per-file detail only for the newest N runs of each path, so the
+// file_inventory table doesn&#x27;t grow forever. Summaries are kept.
+// =====================================================================
+pipeline {
+    agent any
+    parameters {
+        string(name: &#x27;KEEP_RUNS&#x27;, defaultValue: &#x27;3&#x27;, description: &#x27;Runs per path to keep file detail for&#x27;)
+        booleanParam(name: &#x27;DRY_RUN&#x27;, defaultValue: true, description: &#x27;Only list what would be purged&#x27;)
+    }
+    triggers { cron(&#x27;H 4 1 * *&#x27;) }        // 1st of each month ~04:00 (dry run by default!)
+    options { timestamps(); disableConcurrentBuilds() }
+    stages {
+        stage(&#x27;Purge&#x27;) {
+            steps {
+                sh &#x27;&#x27;&#x27;
+                  case &quot;$KEEP_RUNS&quot; in (*[!0-9]*|&quot;&quot;) echo &quot;KEEP_RUNS must be a number&quot;; exit 1;; esac
+                  FLAG=&quot;&quot;; [ &quot;$DRY_RUN&quot; = &quot;true&quot; ] &amp;&amp; FLAG=&quot;--dry-run&quot;
+                  docker exec fs-scanner python scan.py --purge --keep &quot;$KEEP_RUNS&quot; $FLAG
+                &#x27;&#x27;&#x27;
+            }
+        }
+    }
+}
+</script>
+    <sandbox>true</sandbox>
+  </definition>
+  <disabled>false</disabled>
+</flow-definition>

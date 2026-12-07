@@ -1,0 +1,100 @@
+// =====================================================================
+// Job: storage-scan
+// Scans a folder, stores results in MySQL, archives a JSON report.
+// Parameters show up as "Build with Parameters" in Jenkins.
+// =====================================================================
+pipeline {
+    agent any
+
+    parameters {
+        string(name: 'SCAN_PATH', defaultValue: '/data',
+               description: 'HOST folder to scan. Must be under SCAN_HOST_ROOT from .env')
+        string(name: 'STALE_DAYS', defaultValue: '730', description: '730 = 2 years')
+        string(name: 'LARGE_FILE_MB', defaultValue: '100',
+               description: 'Stale files at least this big are flagged STALE_LARGE')
+        booleanParam(name: 'FIND_DUPLICATES', defaultValue: true,
+               description: 'Find duplicate files (reads file content - untick for a faster scan)')
+    }
+
+    triggers {
+        cron('H 2 * * 0')          // every Sunday ~02:00 with the default parameters
+    }
+
+    options {
+        timestamps()
+        timeout(time: 8, unit: 'HOURS')
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+    }
+
+    environment {
+        SCANNER = 'fs-scanner'
+    }
+
+    stages {
+        stage('Validate input') {
+            steps {
+                script {
+                    if (!(params.SCAN_PATH ==~ /^\/[A-Za-z0-9._\/ -]*$/)) {
+                        error "SCAN_PATH has unsupported characters: ${params.SCAN_PATH}"
+                    }
+                    if (!(params.STALE_DAYS ==~ /^\d+$/) || !(params.LARGE_FILE_MB ==~ /^\d+$/)) {
+                        error 'STALE_DAYS and LARGE_FILE_MB must be whole numbers'
+                    }
+                    currentBuild.description = "${params.SCAN_PATH} (stale>${params.STALE_DAYS}d)"
+                }
+            }
+        }
+
+        stage('Pre-checks') {
+            steps {
+                sh '''
+                  docker ps --format '{{.Names}}' | grep -qx "$SCANNER" \
+                    || { echo "Container $SCANNER is not running"; exit 1; }
+                  docker exec "$SCANNER" python scan.py --healthcheck
+                '''
+            }
+        }
+
+        stage('Scan') {
+            steps {
+                script {
+                    def who = currentBuild.getBuildCauses()[0]?.userId ?: 'cron'
+                    withEnv(["TRIGGERED_BY_USER=${who}"]) {
+                        sh '''
+                          DEDUPE=""
+                          [ "$FIND_DUPLICATES" = "true" ] || DEDUPE="--no-dedupe"
+                          docker exec \
+                            -e TRIGGERED_BY="jenkins:$TRIGGERED_BY_USER" \
+                            -e JENKINS_BUILD="$BUILD_TAG" \
+                            "$SCANNER" python scan.py \
+                              --path "$SCAN_PATH" \
+                              --stale-days "$STALE_DAYS" \
+                              --large-mb "$LARGE_FILE_MB" \
+                              $DEDUPE \
+                              --json-out "/app/reports/scan_${BUILD_NUMBER}.json"
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Report') {
+            steps {
+                sh '''
+                  mkdir -p reports
+                  docker cp "$SCANNER:/app/reports/scan_${BUILD_NUMBER}.json" reports/
+                  echo "================ SUMMARY ================"
+                  cat "reports/scan_${BUILD_NUMBER}.json"
+                '''
+                archiveArtifacts artifacts: 'reports/*.json', fingerprint: true
+            }
+        }
+    }
+
+    post {
+        success { echo "Done. Dashboard: http://<server-ip>:8501" }
+        failure { echo 'Scan failed - see console log. scan_runs.status = FAILED in the DB.' }
+        always  { cleanWs() }
+    }
+}

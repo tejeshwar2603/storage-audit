@@ -1,0 +1,25 @@
+// =====================================================================
+// Job: storage-purge-old-detail
+// Keeps per-file detail only for the newest N runs of each path, so the
+// file_inventory table doesn't grow forever. Summaries are kept.
+// =====================================================================
+pipeline {
+    agent any
+    parameters {
+        string(name: 'KEEP_RUNS', defaultValue: '3', description: 'Runs per path to keep file detail for')
+        booleanParam(name: 'DRY_RUN', defaultValue: true, description: 'Only list what would be purged')
+    }
+    triggers { cron('H 4 1 * *') }        // 1st of each month ~04:00 (dry run by default!)
+    options { timestamps(); disableConcurrentBuilds() }
+    stages {
+        stage('Purge') {
+            steps {
+                sh '''
+                  case "$KEEP_RUNS" in (*[!0-9]*|"") echo "KEEP_RUNS must be a number"; exit 1;; esac
+                  FLAG=""; [ "$DRY_RUN" = "true" ] && FLAG="--dry-run"
+                  docker exec fs-scanner python scan.py --purge --keep "$KEEP_RUNS" $FLAG
+                '''
+            }
+        }
+    }
+}
